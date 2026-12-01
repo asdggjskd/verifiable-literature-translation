@@ -18,7 +18,7 @@ Required fields:
 | `translation_note` | string | Concise basis: applied terms plus structural/semantic decision or identified ambiguity. |
 | `status` | string | `translated`, `preserved`, `untranslated`, or `unreadable` in the final file. |
 
-Typical roles are `title`, `abstract`, `heading`, `body`, `list`, `caption`, `table`, `equation`, `footnote`, and `bibliography`. A table may contain newlines in `source` and `target`; preserve its row and column order. Sentence ranges refer to the source segment, for example `s1-s3`.
+Typical roles are `title`, `abstract`, `heading`, `body`, `list`, `caption`, `table`, `equation`, `footnote`, `bibliography`, and `pagination`. A table may contain newlines in `source` and `target`; preserve its row and column order. Sentence ranges refer to the source segment, for example `s1-s3`.
 
 ## Glossary TSV
 
@@ -73,6 +73,14 @@ Expected kind of `translation.jsonl` (illustrative, not a benchmark answer):
 ```
 
 The audit should reconcile two source and two translation IDs, retain `12.5`, `2`, `12`, `1`, both units, citation `[12]`, and the exact math span, and render both aligned records. A real run additionally needs `result.json` with the input's original `case_id` and `output_contract` fields, honest status, sources, uncertainties, and change records.
+
+## Checkpoints, repairs, and comparison
+
+After source inventory, preallocate every translation record in source order with unchanged source/location, empty target, `status: "untranslated"`, and a pending reason. Replace only completed IDs and refresh `result.json` after each accepted batch. On resume, preserve accepted records and continue from the first incomplete ID or material audit error.
+
+Unless the original contract specifies another schema, a terminology or repair change record should identify `code`, `affected_segment_ids`, `before`, `after`, and `reason`. A running-header/footer exclusion should instead record the page, exact excluded text, and `running_matter_excluded` as the code. Never use that code for scientific content.
+
+For a fair baseline/Skill comparison, use the same paper, requested range, target language, supplied glossary, model, and budget. Compare requested-ID completeness, locked-term consistency, protected-token accuracy, source/location alignment, elapsed time, and model requests. Use native telemetry when available; otherwise mark it unavailable. Do not infer numerical gains from the synthetic example or deterministic audit alone.
 
 ## Limitations and maintenance
 
