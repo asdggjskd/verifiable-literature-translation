@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 import csv
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -16,6 +17,8 @@ import sys
 from typing import Any
 
 
+AUDIT_VERSION = "v4-controlled-enforcement"
+SOURCE_REQUIRED_FIELDS = {"segment_id", "source", "source_location"}
 REQUIRED_FIELDS = {
     "segment_id",
     "source",
@@ -198,6 +201,36 @@ def validate_record(record: dict[str, Any], issues: list[dict[str, Any]]) -> Non
         add_issue(issues, "error", "invalid_location", "page_end precedes page_start", segment_id)
 
 
+def validate_source_record(record: dict[str, Any], issues: list[dict[str, Any]]) -> None:
+    """Validate the inventory itself so a malformed baseline cannot hide omissions."""
+    segment_id = record.get("segment_id") if isinstance(record.get("segment_id"), str) else None
+    for field in sorted(SOURCE_REQUIRED_FIELDS - set(record)):
+        add_issue(issues, "error", "missing_source_field", f"source inventory is missing {field}", segment_id)
+    if not segment_id:
+        add_issue(issues, "error", "invalid_field_type", "source segment_id must be a non-empty string")
+    if "source" in record and not isinstance(record["source"], str):
+        add_issue(issues, "error", "invalid_field_type", "source must be a string", segment_id)
+    location = record.get("source_location")
+    if not isinstance(location, dict):
+        add_issue(issues, "error", "invalid_location", "source_location must be an object", segment_id)
+        return
+    for field in ("page_start", "page_end"):
+        value = location.get(field)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            add_issue(issues, "error", "invalid_location", f"source {field} must be a positive integer", segment_id)
+    for field in ("section", "role"):
+        if not isinstance(location.get(field), str) or not location.get(field):
+            add_issue(issues, "error", "invalid_location", f"source {field} must be a non-empty string", segment_id)
+    if (
+        isinstance(location.get("page_start"), int)
+        and not isinstance(location.get("page_start"), bool)
+        and isinstance(location.get("page_end"), int)
+        and not isinstance(location.get("page_end"), bool)
+        and location["page_end"] < location["page_start"]
+    ):
+        add_issue(issues, "error", "invalid_location", "source page_end precedes page_start", segment_id)
+
+
 def canonical_number(token: str) -> str:
     return token.replace(",", "").replace("−", "-").replace("–", "-").replace("—", "-")
 
@@ -276,11 +309,12 @@ def load_glossary(
     with handle:
         reader = csv.DictReader(handle, delimiter="\t")
         required = ["term_id", "source_term", "target_term", "source_segment_id", "note"]
+        optional = ["source_aliases", "retired_target_terms"]
         if reader.fieldnames is None or any(field not in reader.fieldnames for field in required):
             raise AuditInputError("glossary header must contain: " + "\t".join(required))
         rows: list[dict[str, str]] = []
         for line_number, row in enumerate(reader, start=2):
-            clean = {field: (row.get(field) or "").strip() for field in required}
+            clean = {field: (row.get(field) or "").strip() for field in required + optional}
             if not clean["term_id"] or not clean["source_term"] or not clean["target_term"]:
                 add_issue(
                     issues,
@@ -312,6 +346,31 @@ def load_glossary(
     return rows, by_id
 
 
+def split_multivalue(value: str) -> list[str]:
+    return [item.strip() for item in value.split(" || ") if item.strip()]
+
+
+def term_occurs(text: str, term: str) -> bool:
+    """Match alphanumeric terms at token boundaries; avoid single-letter false hits."""
+    if not term:
+        return False
+    if re.search(r"[A-Za-z0-9]", term):
+        return re.search(
+            r"(?<![A-Za-z0-9])" + re.escape(term) + r"(?![A-Za-z0-9])",
+            text,
+            re.IGNORECASE,
+        ) is not None
+    return term.casefold() in text.casefold()
+
+
+def sha256_input(path: Path) -> dict[str, Any]:
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        raise AuditInputError(f"cannot hash input {path}: {exc}") from exc
+    return {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+
+
 def audit_glossary(
     records: list[dict[str, Any]],
     rows: list[dict[str, str]],
@@ -322,41 +381,100 @@ def audit_glossary(
         segment_id = record.get("segment_id")
         source = record.get("source", "")
         target = record.get("target", "")
+        status = record.get("status", "")
         declared = record.get("glossary_ids", [])
         if not isinstance(source, str) or not isinstance(target, str) or not isinstance(declared, list):
             continue
         for term_id in declared:
             if term_id not in by_id:
                 add_issue(issues, "error", "unknown_glossary_id", "declared glossary ID is absent from TSV", segment_id, term_id=term_id)
-                continue
-            row = by_id[term_id]
-            if target.strip() and row["target_term"] not in target:
+        if status != "translated" or not target.strip():
+            continue
+        for row in rows:
+            term_id = row["term_id"]
+            is_declared = term_id in declared
+            source_forms = [row["source_term"], *split_multivalue(row.get("source_aliases", ""))]
+            source_has_term = any(term_occurs(source, form) for form in source_forms)
+            if is_declared and source.strip() and not source_has_term:
+                add_issue(
+                    issues,
+                    "warning",
+                    "declared_term_not_in_source",
+                    "declared concept was not matched to the exact source term; inspect whether the ID is appropriate",
+                    segment_id,
+                    term_id=term_id,
+                )
+            if (source_has_term or is_declared) and row["target_term"] not in target:
                 add_issue(
                     issues,
                     "error",
-                    "declared_term_not_applied",
-                    "declared target term is absent from target",
+                    "declared_term_not_applied" if is_declared else "glossary_target_missing",
+                    "translated target lacks the locked translation required by the glossary",
                     segment_id,
                     term_id=term_id,
                     expected=row["target_term"],
                 )
-        for row in rows:
-            if row["term_id"] in declared:
-                continue
-            if (
-                row["source_term"].casefold() in source.casefold()
-                and target.strip()
-                and row["target_term"] not in target
-            ):
+            elif source_has_term and not is_declared:
                 add_issue(
                     issues,
-                    "warning",
-                    "glossary_target_missing",
-                    "source contains a locked term but target lacks its locked translation",
+                    "error",
+                    "glossary_id_not_declared",
+                    "source contains a locked term but its term ID is absent from this aligned record",
                     segment_id,
-                    term_id=row["term_id"],
-                    expected=row["target_term"],
+                    term_id=term_id,
                 )
+            if source_has_term or is_declared:
+                for retired in split_multivalue(row.get("retired_target_terms", "")):
+                    if retired and retired in target:
+                        add_issue(
+                            issues,
+                            "error",
+                            "retired_target_term_present",
+                            "retired translation remains after terminology backfill",
+                            segment_id,
+                            term_id=term_id,
+                            retired=retired,
+                            expected=row["target_term"],
+                        )
+
+
+def coverage_summary(source: list[dict[str, Any]], translation: list[dict[str, Any]]) -> dict[str, Any]:
+    """Summarize page/role reconciliation without claiming extraction completeness."""
+    summary: dict[str, Any] = {"by_role": {}, "by_page": {}}
+
+    def bucket(group: str, key: str) -> dict[str, int]:
+        return summary[group].setdefault(
+            key,
+            {"source_segments": 0, "translation_segments": 0, "complete_segments": 0, "incomplete_segments": 0},
+        )
+
+    def location(record: dict[str, Any]) -> dict[str, Any]:
+        value = record.get("source_location")
+        return value if isinstance(value, dict) else {}
+
+    for record in source:
+        loc = location(record)
+        bucket("by_role", str(loc.get("role") or "[missing]"))["source_segments"] += 1
+        start, end = loc.get("page_start"), loc.get("page_end")
+        if isinstance(start, int) and not isinstance(start, bool) and isinstance(end, int) and not isinstance(end, bool) and 1 <= start <= end and end - start <= 2000:
+            for page in range(start, end + 1):
+                bucket("by_page", str(page))["source_segments"] += 1
+    for record in translation:
+        loc = location(record)
+        target = record.get("target")
+        complete = record.get("status") in {"translated", "preserved"} and isinstance(target, str) and bool(target.strip())
+        counts = bucket("by_role", str(loc.get("role") or "[missing]"))
+        counts["translation_segments"] += 1
+        counts["complete_segments" if complete else "incomplete_segments"] += 1
+        start, end = loc.get("page_start"), loc.get("page_end")
+        if isinstance(start, int) and not isinstance(start, bool) and isinstance(end, int) and not isinstance(end, bool) and 1 <= start <= end and end - start <= 2000:
+            for page in range(start, end + 1):
+                counts = bucket("by_page", str(page))
+                counts["translation_segments"] += 1
+                counts["complete_segments" if complete else "incomplete_segments"] += 1
+    summary["by_role"] = dict(sorted(summary["by_role"].items()))
+    summary["by_page"] = dict(sorted(summary["by_page"].items(), key=lambda item: int(item[0])))
+    return summary
 
 
 def markdown_cell(value: str) -> str:
@@ -401,23 +519,23 @@ def render_markdown(
             ]
         )
     if glossary:
+        glossary_fields = ["term_id", "source_term", "target_term", "source_segment_id", "note"]
+        glossary_fields.extend(field for field in ("source_aliases", "retired_target_terms") if any(row.get(field) for row in glossary))
+        headings = {
+            "term_id": "Term ID", "source_term": "Source term", "target_term": "Target term",
+            "source_segment_id": "Source segment", "note": "Note", "source_aliases": "Source aliases",
+            "retired_target_terms": "Retired target terms",
+        }
         lines.extend(
             [
                 "# Locked glossary",
                 "",
-                "| Term ID | Source term | Target term | Source segment | Note |",
-                "|---|---|---|---|---|",
+                "| " + " | ".join(headings[field] for field in glossary_fields) + " |",
+                "|" + "|".join("---" for _ in glossary_fields) + "|",
             ]
         )
         for row in glossary:
-            lines.append(
-                "| "
-                + " | ".join(
-                    markdown_cell(row[field])
-                    for field in ("term_id", "source_term", "target_term", "source_segment_id", "note")
-                )
-                + " |"
-            )
+            lines.append("| " + " | ".join(markdown_cell(row.get(field, "")) for field in glossary_fields) + " |")
         lines.append("")
     try:
         output.parent.mkdir(parents=True, exist_ok=True)
@@ -443,6 +561,8 @@ def main() -> int:
 
     translation_map = unique_record_map(translation, "translation", issues)
     source_map = unique_record_map(source, "source", issues)
+    for record in source:
+        validate_source_record(record, issues)
     for record in translation:
         validate_record(record, issues)
         segment_id = record.get("segment_id")
@@ -454,6 +574,8 @@ def main() -> int:
             add_issue(issues, "error", "invalid_or_unfinished_status", "status must be translated, preserved, untranslated, or unreadable", segment_id, observed=status)
         if status == "translated" and isinstance(target, str) and not target.strip():
             add_issue(issues, "error", "empty_target", "translated segment has an empty target", segment_id)
+        if status == "preserved" and isinstance(target, str) and not target.strip():
+            add_issue(issues, "error", "empty_preserved_target", "preserved segment must retain a nonempty target", segment_id)
         if status in {"untranslated", "unreadable"} and (not isinstance(note, str) or not note.strip()):
             add_issue(issues, "error", "missing_incomplete_reason", "incomplete segment needs a specific translation_note", segment_id)
         if isinstance(note, str) and not note.strip():
@@ -461,6 +583,9 @@ def main() -> int:
         if isinstance(source_text, str) and source_text.strip() and isinstance(target, str) and target.strip():
             if status == "translated" and re.search(r"\b(?:TODO|TBD)\b|\[未译\]|待译", target, flags=re.IGNORECASE):
                 add_issue(issues, "error", "placeholder_target", "translated target contains an unfinished placeholder", segment_id)
+            role = record.get("source_location", {}).get("role") if isinstance(record.get("source_location"), dict) else None
+            if status == "translated" and source_text.strip() == target.strip() and re.search(r"[A-Za-z]", source_text) and role not in {"equation", "bibliography"}:
+                add_issue(issues, "warning", "verbatim_translated_prose", "translated prose is identical to source; inspect whether it was actually translated", segment_id)
         compare_tokens(record, issues)
 
     missing_ids = sorted(set(source_map) - set(translation_map))
@@ -469,6 +594,20 @@ def main() -> int:
         add_issue(issues, "error", "missing_segment", "source segment is absent from translation", segment_id)
     for segment_id in extra_ids:
         add_issue(issues, "error", "extra_segment", "translation segment is absent from source inventory", segment_id)
+    source_order = [record.get("segment_id") for record in source]
+    translation_order = [record.get("segment_id") for record in translation]
+    source_order_matches = None if not source else source_order == translation_order
+    if source and translation and source_order != translation_order:
+        first_mismatch = next(
+            (index for index, pair in enumerate(zip(source_order, translation_order)) if pair[0] != pair[1]),
+            min(len(source_order), len(translation_order)),
+        )
+        add_issue(issues, "error", "source_order_mismatch", "translation IDs do not follow source-inventory order", first_index=first_mismatch)
+    if source_map:
+        ordered_records = [translation_map[segment_id] for segment_id in source_map if segment_id in translation_map]
+        ordered_records.extend(record for record in translation if record.get("segment_id") not in source_map)
+    else:
+        ordered_records = list(translation)
     if source_map:
         for segment_id in sorted(set(source_map) & set(translation_map)):
             if source_map[segment_id].get("source") != translation_map[segment_id].get("source"):
@@ -486,10 +625,22 @@ def main() -> int:
 
     error_count = sum(issue["severity"] == "error" for issue in issues)
     warning_count = sum(issue["severity"] == "warning" for issue in issues)
-    complete_count = sum(record.get("status") in {"translated", "preserved"} for record in translation)
-    incomplete_count = sum(record.get("status") in {"untranslated", "unreadable"} for record in translation)
+    complete_count = sum(
+        record.get("status") in {"translated", "preserved"}
+        and isinstance(record.get("target"), str)
+        and bool(record.get("target", "").strip())
+        for record in translation
+    )
+    incomplete_count = len(translation) - complete_count
+    input_files = {"translation": sha256_input(args.translation)}
+    if args.source is not None:
+        input_files["source"] = sha256_input(args.source)
+    if args.glossary is not None:
+        input_files["glossary"] = sha256_input(args.glossary)
     report = {
+        "audit_version": AUDIT_VERSION,
         "audit_status": "issues_found" if issues else "no_issues_detected",
+        "input_files": input_files,
         "summary": {
             "source_segments": len(source),
             "translation_segments": len(translation),
@@ -498,12 +649,14 @@ def main() -> int:
             "incomplete_segments": incomplete_count,
             "missing_segment_ids": missing_ids,
             "extra_segment_ids": extra_ids,
+            "source_order_matches": source_order_matches,
             "error_count": error_count,
             "warning_count": warning_count,
             "issue_counts_by_code": dict(sorted(Counter(issue["code"] for issue in issues).items())),
+            "coverage": coverage_summary(source, ordered_records),
         },
         "issues": issues,
-        "note": "Deterministic alignment and token checks only; not a semantic-equivalence or benchmark score.",
+        "note": "Deterministic alignment, order, glossary and token checks only; not semantic-equivalence proof, PDF-extraction completeness proof, or a benchmark score.",
     }
     try:
         args.report.parent.mkdir(parents=True, exist_ok=True)
@@ -512,7 +665,7 @@ def main() -> int:
         print(f"audit_translation: cannot write report {args.report}: {exc}", file=sys.stderr)
         return 1
     try:
-        render_markdown(translation, glossary, args.render)
+        render_markdown(ordered_records, glossary, args.render)
     except AuditInputError as exc:
         print(f"audit_translation: {exc}", file=sys.stderr)
         return 1

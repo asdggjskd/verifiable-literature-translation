@@ -22,13 +22,13 @@ Typical roles are `title`, `abstract`, `heading`, `body`, `list`, `caption`, `ta
 
 ## Glossary TSV
 
-The header is exactly:
+The five base columns are:
 
 ```text
 term_id	source_term	target_term	source_segment_id	note
 ```
 
-Use one row per concept and one preferred target translation. Keep an abbreviation with its expansion on first use when the source does so. `source_segment_id` points to the segment supporting the chosen translation; `note` records a user-supplied choice, abbreviation, or genuine alternative. Do not populate the glossary from imagination.
+When needed, append `source_aliases` and `retired_target_terms`; separate multiple values within either field with ` || `. Use one row per concept and one preferred target translation. Keep an abbreviation with its expansion on first use when the source does so. `source_segment_id` points to the segment supporting the chosen translation; `note` records a user-supplied choice, abbreviation, or genuine alternative. Aliases allow abbreviation or variant matching. Before backfilling a changed translation, list the superseded wording under `retired_target_terms` so residual variants are errors even when they contain the preferred wording as a substring. Do not populate the glossary from imagination.
 
 ## Audit and rendering
 
@@ -43,7 +43,7 @@ python3 "$SKILL_DIR/scripts/audit_translation.py" \
   --render /path/to/bilingual.md
 ```
 
-Only the Python standard library is required. `--source` and `--glossary` are optional for small standalone checks, but the official long-document workflow uses both. The command writes a JSON issue report and a Markdown bilingual document. Malformed input or I/O failure returns nonzero. Audit findings do not automatically mean tool failure; inspect `summary.error_count` and `issues`, repair the translation, and rerun. Use `--strict` when a nonzero exit on error-severity findings is useful in local automation.
+Only the Python standard library is required. `--source` and `--glossary` are optional for small standalone checks, but the official long-document workflow uses both. The command writes a JSON issue report and a source-ordered Markdown bilingual document. Checks include source-inventory validity, exact ID/source/location reconciliation, source order, global glossary ID/target application, retired terms, protected numeric/unit/citation/math tokens, empty preserved targets, and page/role coverage summaries. Malformed input or I/O failure returns nonzero. Audit findings do not automatically mean tool failure; inspect `summary.error_count` and `issues`, repair the translation, and rerun. Use `--strict` when a nonzero exit on error-severity findings is useful in local automation.
 
 ## Minimal synthetic input
 
