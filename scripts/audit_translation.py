@@ -17,7 +17,7 @@ import sys
 from typing import Any
 
 
-AUDIT_VERSION = "v4-controlled-enforcement"
+AUDIT_VERSION = "v6-link-integrity"
 SOURCE_REQUIRED_FIELDS = {"segment_id", "source", "source_location"}
 REQUIRED_FIELDS = {
     "segment_id",
@@ -46,6 +46,8 @@ MATH_RE = re.compile(
     r"\$\$.+?\$\$|(?<!\$)\$(?!\$).+?(?<!\$)\$|\\\(.+?\\\)|\\\[.+?\\\]",
     re.DOTALL,
 )
+URL_RE = re.compile(r"https?://[^\s<>()\[\]{}]+", re.IGNORECASE)
+DOI_RE = re.compile(r"\b10\.\d{4,9}/[-._;()/:A-Za-z0-9]+", re.IGNORECASE)
 UNIT_TOKENS = sorted(
     {
         "mmol", "µmol", "μmol", "nmol", "mol", "mM", "µM", "μM", "nM", "M",
@@ -239,6 +241,10 @@ def canonical_citation(token: str) -> str:
     return re.sub(r"\s+", "", token).replace("［", "[").replace("］", "]").replace("–", "-").replace("—", "-")
 
 
+def canonical_link(token: str) -> str:
+    return token.rstrip(".,;:")
+
+
 def counter_difference(left: Counter[str], right: Counter[str]) -> dict[str, int]:
     return dict(sorted((left - right).items()))
 
@@ -271,6 +277,8 @@ def compare_tokens(
         ("unit", quantity_units, lambda value: value),
         ("bracket_citation", lambda text: [match.group(0) for match in CITATION_RE.finditer(text)], canonical_citation),
         ("math", lambda text: [match.group(0) for match in MATH_RE.finditer(text)], lambda value: value),
+        ("url", lambda text: [match.group(0) for match in URL_RE.finditer(text)], canonical_link),
+        ("doi", lambda text: [match.group(0) for match in DOI_RE.finditer(text)], canonical_link),
     )
     for label, extractor, canonical in checks:
         source_tokens = Counter(canonical(token) for token in extractor(source))
@@ -656,7 +664,7 @@ def main() -> int:
             "coverage": coverage_summary(source, ordered_records),
         },
         "issues": issues,
-        "note": "Deterministic alignment, order, glossary and token checks only; not semantic-equivalence proof, PDF-extraction completeness proof, or a benchmark score.",
+        "note": "Deterministic alignment, order, glossary, token and link checks only; not semantic-equivalence proof, PDF-extraction completeness proof, or a benchmark score.",
     }
     try:
         args.report.parent.mkdir(parents=True, exist_ok=True)

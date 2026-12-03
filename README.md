@@ -2,14 +2,10 @@
 
 A reusable Agent Skill for scientific literature translation with paragraph-level bilingual alignment, enforceable locked terminology, cross-page/cross-column continuity, and deterministic quality checks.
 
-## Current rollback
-
-This public revision restores the exact scored **v4** Skill, audit script, and format reference after the minimal v5 relation-review candidate scored lower. V4 attempt `137021` reached a formal **69.3333/100** with `state=final`, `execStatus=completed`, and `scoreIsFinal=true`. V5 attempt `138232` scored **65.6667** and was rejected. The original scored v4 source commit is `49e0f26f14860f7a2d9465ebf26c71c0d166f716`; this rollback uses a new fast-forward commit and does not rewrite history.
-
 ## Contents
 
 - `SKILL.md`: trigger conditions, completion-first workflow, runtime budget, recoverable checkpoints, exception handling, status semantics, and output-contract preservation.
-- `scripts/audit_translation.py`: standard-library source/order/location reconciliation, global glossary enforcement, retired-term detection, protected-token checks, coverage summaries, input hashes, and a source-ordered bilingual Markdown renderer.
+- `scripts/audit_translation.py`: standard-library source/order/location reconciliation, global glossary enforcement, retired-term detection, protected numeric/unit/citation/math checks, exact DOI/URL checks, coverage summaries, input hashes, and a source-ordered bilingual Markdown renderer.
 - `references/format-and-example.md`: JSONL/TSV formats, optional aliases and retired-term columns, checkpoint/change-record conventions, a fair-comparison protocol, invocation, limitations, and an explicitly synthetic minimal example.
 - `GITHUB_URL.txt`: public source pointer included in the formal resource package.
 
@@ -28,8 +24,12 @@ python3 scripts/audit_translation.py \
 
 Only the Python standard library is required. PDF extraction/OCR uses tools declared by the actual runtime.
 
+## Version evidence
+
+The first valid official candidate, v1, scored **65.3333/100** on attempt `131035`. V4 at commit `49e0f26f14860f7a2d9465ebf26c71c0d166f716` scored **69.3333/100** on attempt `137021`. The minimal v5 relation-review candidate scored **65.6667** on attempt `138232` and was rejected; public content was restored to v4 through rollback commit `937e132044334e48af679daba2a172489852b957`. V6 is another deliberately minimal revision based on v4, not v5: it adds only exact DOI/URL token checks to enforce an existing Skill requirement. No official improvement is claimed before a final v6 score exists.
+
 ## Validation scope
 
-The v4 fresh-context synthetic two-page PDF trial produced 10 ordered source and translation records, including two page-number records and one cross-page body segment. Independent validation passed 22/22 checks; strict audit returned zero errors and zero warnings. Negative fixtures detected reordered IDs, undeclared locked terms, retired translations, and empty preserved targets. Original good/bad fixtures retained expected behavior, and the unpacked archive ran from an unrelated working directory. These are synthetic engineering checks, not official scores or proof of semantic equivalence. No native time or model-request telemetry was available.
+The scored-v4 synthetic 10-record output passes v6 with zero errors and zero warnings. A positive fixture containing a DOI URL also passes; a deliberately damaged fixture that removes the link triggers both `missing_url` and `missing_doi`. The unpacked four-file archive passes the same 10-segment strict audit from an unrelated working directory. These are synthetic engineering checks, not official scores or proof of semantic equivalence. No native time or model-request telemetry was available.
 
 No credentials, official test cases, pre-generated formal outputs, or private local files are included.
