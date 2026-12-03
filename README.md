@@ -26,7 +26,7 @@ Only the Python standard library is required. PDF extraction/OCR uses tools decl
 
 ## Version evidence
 
-The first valid official candidate, v1, scored **65.3333/100** on attempt `131035`. V4 at commit `49e0f26f14860f7a2d9465ebf26c71c0d166f716` scored **69.3333/100** on attempt `137021`. The minimal v5 relation-review candidate scored **65.6667** on attempt `138232` and was rejected; public content was restored to v4 through rollback commit `937e132044334e48af679daba2a172489852b957`. V6 is another deliberately minimal revision based on v4, not v5: it adds only exact DOI/URL token checks to enforce an existing Skill requirement. No official improvement is claimed before a final v6 score exists.
+The first valid official candidate, v1, scored **65.3333/100** on attempt `131035`. V4 at commit `49e0f26f14860f7a2d9465ebf26c71c0d166f716` scored **69.3333/100** on attempt `137021`. The minimal v5 relation-review candidate scored **65.6667** on attempt `138232` and was rejected; public content was restored to v4 through rollback commit `937e132044334e48af679daba2a172489852b957`. V6 is another deliberately minimal revision based on v4, not v5: it adds only exact DOI/URL token checks to enforce an existing Skill requirement. **V6 attempt `138421` formally scored 78.0/100** with `state=final`, `execStatus=completed`, `scoreIsFinal=true`, and `harbor_errors=0`, exceeding the 70-point target. The submitted v6 source commit is `e0b0fc444514539434fe043cae48a0598ed7879e`.
 
 ## Validation scope
 
