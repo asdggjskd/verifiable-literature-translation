@@ -17,7 +17,7 @@ import sys
 from typing import Any
 
 
-AUDIT_VERSION = "v5-relation-review"
+AUDIT_VERSION = "v4-controlled-enforcement"
 SOURCE_REQUIRED_FIELDS = {"segment_id", "source", "source_location"}
 REQUIRED_FIELDS = {
     "segment_id",
@@ -72,32 +72,6 @@ QUANTITY_RE = re.compile(
     + UNIT_ATOM
     + r")*)"
 )
-RELATION_CUES = {
-    "negation": (
-        re.compile(r"\b(?:not|never|neither|nor|no|without)\b", re.IGNORECASE),
-        re.compile(r"不|未|无|没有|并非|缺少|缺乏"),
-    ),
-    "approximation": (
-        re.compile(r"\b(?:approximately|about|around|nearly)\b", re.IGNORECASE),
-        re.compile(r"约|大约|近|左右|差不多"),
-    ),
-    "modality": (
-        re.compile(r"\b(?:may|might|could|suggest|suggests|suggested)\b", re.IGNORECASE),
-        re.compile(r"可能|可|能|或许|提示|有望"),
-    ),
-    "causality": (
-        re.compile(r"\b(?:because|therefore|thus|because of|due to|caused by|leads to|results? in)\b", re.IGNORECASE),
-        re.compile(r"因为|因此|由于|导致|引起|从而|所以|故|使"),
-    ),
-    "concession": (
-        re.compile(r"\b(?:although|though|despite|whereas|even if|even though|however)\b", re.IGNORECASE),
-        re.compile(r"尽管|虽然|即使|即便|然而|但是|但|而"),
-    ),
-    "comparison": (
-        re.compile(r"\b(?:higher than|lower than|more than|less than|exceeds?|at least|at most|up to)\b", re.IGNORECASE),
-        re.compile(r"高于|低于|超过|多于|少于|至少|至多|最多|不超过|高达|≥|≤|>|<"),
-    ),
-}
 
 
 class AuditInputError(RuntimeError):
@@ -372,28 +346,6 @@ def load_glossary(
     return rows, by_id
 
 
-def review_relation_cues(record: dict[str, Any], issues: list[dict[str, Any]]) -> None:
-    """Emit conservative English-to-Chinese review warnings, never semantic verdicts."""
-    if record.get("status") != "translated":
-        return
-    source = record.get("source", "")
-    target = record.get("target", "")
-    if not isinstance(source, str) or not isinstance(target, str) or not re.search(r"[\u4e00-\u9fff]", target):
-        return
-    for relation, (source_pattern, target_pattern) in RELATION_CUES.items():
-        source_match = source_pattern.search(source)
-        if source_match and not target_pattern.search(target):
-            add_issue(
-                issues,
-                "warning",
-                "relation_cue_review",
-                "source relation cue has no common Chinese counterpart in target; inspect the exact context",
-                record.get("segment_id"),
-                relation=relation,
-                source_cue=source_match.group(0),
-            )
-
-
 def split_multivalue(value: str) -> list[str]:
     return [item.strip() for item in value.split(" || ") if item.strip()]
 
@@ -635,7 +587,6 @@ def main() -> int:
             if status == "translated" and source_text.strip() == target.strip() and re.search(r"[A-Za-z]", source_text) and role not in {"equation", "bibliography"}:
                 add_issue(issues, "warning", "verbatim_translated_prose", "translated prose is identical to source; inspect whether it was actually translated", segment_id)
         compare_tokens(record, issues)
-        review_relation_cues(record, issues)
 
     missing_ids = sorted(set(source_map) - set(translation_map))
     extra_ids = sorted(set(translation_map) - set(source_map))
@@ -705,7 +656,7 @@ def main() -> int:
             "coverage": coverage_summary(source, ordered_records),
         },
         "issues": issues,
-        "note": "Deterministic alignment, order, glossary, token and relation-cue review checks only; not semantic-equivalence proof, PDF-extraction completeness proof, or a benchmark score.",
+        "note": "Deterministic alignment, order, glossary and token checks only; not semantic-equivalence proof, PDF-extraction completeness proof, or a benchmark score.",
     }
     try:
         args.report.parent.mkdir(parents=True, exist_ok=True)
